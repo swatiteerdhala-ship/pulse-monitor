@@ -41,7 +41,7 @@ DB_PATH = os.path.join(BASE_DIR, "seen.db")
 # ---------------------------------------------------------------------------
 REDDIT_BASE = "https://old.reddit.com"
 USER_AGENT = "PulseMonitor/1.0 (Amplitude PMM Reddit Tracker)"
-REQUEST_DELAY = 2  # seconds between Reddit API calls
+REQUEST_DELAY = 3  # seconds between Reddit API calls
 MAX_POST_AGE_DAYS = 90  # ignore posts older than 3 months
 
 
@@ -116,20 +116,27 @@ def cleanup_old_entries(conn: sqlite3.Connection, days: int = 30) -> int:
 # Reddit fetching
 # ===========================================================================
 
-def reddit_get(url: str, session: requests.Session) -> Optional[dict]:
-    """Perform a GET against Reddit's JSON API with rate-limit delay."""
-    try:
-        resp = session.get(url, timeout=30)
-        if resp.status_code == 429:
-            retry_after = int(resp.headers.get("Retry-After", 10))
-            log.warning("Rate-limited. Sleeping %d s ...", retry_after)
-            time.sleep(retry_after)
+def reddit_get(url: str, session: requests.Session, max_retries: int = 3) -> Optional[dict]:
+    """Perform a GET against Reddit's JSON API with exponential backoff."""
+    for attempt in range(max_retries):
+        try:
             resp = session.get(url, timeout=30)
-        resp.raise_for_status()
-        return resp.json()
-    except requests.RequestException as exc:
-        log.error("Request failed for %s: %s", url, exc)
-        return None
+            if resp.status_code == 429:
+                wait = int(resp.headers.get("Retry-After", 15)) + (attempt * 10)
+                log.warning("Rate-limited (attempt %d). Sleeping %d s ...", attempt + 1, wait)
+                time.sleep(wait)
+                continue
+            resp.raise_for_status()
+            return resp.json()
+        except requests.RequestException as exc:
+            if attempt < max_retries - 1:
+                wait = 10 * (attempt + 1)
+                log.warning("Request failed (attempt %d), retrying in %d s: %s", attempt + 1, wait, exc)
+                time.sleep(wait)
+            else:
+                log.error("Request failed after %d attempts for %s: %s", max_retries, url, exc)
+                return None
+    return None
 
 
 def fetch_subreddit_posts(subreddit: str, session: requests.Session) -> list[dict]:
@@ -269,6 +276,7 @@ def score_relevance(match: dict, comment_keyword_hits: int = 0) -> tuple[int, li
     """Score a match for relevance. Returns (score, list_of_reasons).
 
     Scoring:
+        +5  Amplitude mentioned alongside a competitor (head-to-head)
         +3  Competitor name matched
         +3  3+ comments in this thread matched keywords (hot conversation)
         +2  Product-category phrase in title (e.g. "experimentation tool")
@@ -287,12 +295,17 @@ def score_relevance(match: dict, comment_keyword_hits: int = 0) -> tuple[int, li
     snippet = match.get("snippet", "").lower()
     full_text = f"{title} {snippet}"
 
+    # +5 — Amplitude mentioned alongside a competitor (head-to-head comparison)
+    has_amplitude = "amplitude" in full_text
+    matched_competitors = [kw for kw in matched_kws if kw in COMPETITOR_KEYWORDS]
+    if has_amplitude and matched_competitors:
+        score += 5
+        reasons.append(f"🚨 Amplitude vs {matched_competitors[0]} (head-to-head)")
+
     # +3 — Competitor name matched
-    for kw in matched_kws:
-        if kw in COMPETITOR_KEYWORDS:
-            score += 3
-            reasons.append(f"competitor: {kw}")
-            break  # only count once
+    elif matched_competitors:
+        score += 3
+        reasons.append(f"competitor: {matched_competitors[0]}")
 
     # +3 or +1 — Comment keyword density (hot conversation signal)
     if comment_keyword_hits >= 3:
@@ -435,11 +448,19 @@ def run_monitor(send_email: bool = True, test_mode: bool = False) -> list[dict]:
             # Match on post text
             matched_kws = find_matches(post_text, patterns)
 
+            # Determine if we should fetch comments for this post.
+            # Only fetch if: post matched a keyword, OR title contains
+            # a signal/product-category word (likely relevant discussion).
+            title_lower = title.lower()
+            has_signal_in_title = any(sw in title_lower for sw in SIGNAL_WORDS)
+            has_category_in_title = any(p in title_lower for p in PRODUCT_CATEGORY_TITLE_PHRASES)
+            should_fetch_comments = bool(matched_kws) or has_signal_in_title or has_category_in_title
+
             # --- Fetch comments and track keyword hits per thread ------
             comment_keyword_hits = 0
             comment_matches_for_post: list[dict] = []
 
-            if num_comments > 0:
+            if num_comments > 0 and should_fetch_comments:
                 comments = fetch_post_comments(sub, post_id, session)
                 time.sleep(REQUEST_DELAY)
 
@@ -547,12 +568,15 @@ def run_monitor(send_email: bool = True, test_mode: bool = False) -> list[dict]:
         total_before, len(all_matches), SCORE_MEDIUM,
     )
 
+    # Cap to top 10 by relevance for the digest
+    top_matches = all_matches[:10]
+
     if test_mode:
-        _print_matches(all_matches)
-        return all_matches
+        _print_matches(top_matches)
+        return top_matches
 
     if send_email:
-        _send_digest(all_matches, cfg)
+        _send_digest(top_matches, cfg, total_found=len(all_matches))
 
     return all_matches
 
@@ -606,7 +630,7 @@ def _get_recipients(cfg: dict) -> list[str]:
     return sorted(recipients)
 
 
-def _build_html(matches: list[dict]) -> str:
+def _build_html(matches: list[dict], total_found: int = 0) -> str:
     """Build an HTML email body for the digest."""
     now = datetime.datetime.utcnow()
     date_str = now.strftime("%B %d, %Y")
@@ -686,11 +710,14 @@ def _build_html(matches: list[dict]) -> str:
                 <span>{rel_badge} {kind_badge}</span>
             </div>
             <p style="margin:8px 0 4px 0;">
-                <a href="{_html_escape(m['url'])}" style="color:#111;text-decoration:none;
+                <a href="{m['url']}" style="color:#4f46e5;text-decoration:underline;
                    font-size:15px;font-weight:600;">{_html_escape(m['title'])}</a>
             </p>
             <p style="color:#888;font-size:12px;margin:0;">
                 ▲ {m['score']} &middot; {m['num_comments']} comments &middot; relevance: {rel_score}
+            </p>
+            <p style="margin:6px 0 0 0;">
+                <a href="{m['url']}" style="color:#4f46e5;font-size:13px;font-weight:600;">View on Reddit →</a>
             </p>
             <div style="margin-top:8px;">{kw_badges}</div>
             {reasons_html}
@@ -703,7 +730,7 @@ def _build_html(matches: list[dict]) -> str:
                        padding:20px;color:#111;">
     <h2 style="color:#4f46e5;">Pulse Monitor Digest &mdash; {date_str}</h2>
     <p style="background:#eef2ff;padding:12px;border-radius:6px;">
-        <strong>{len(matches)}</strong> new match(es) across
+        Showing top <strong>{len(matches)}</strong> of <strong>{total_found}</strong> relevant match(es) across
         <strong>{len(subreddit_set)}</strong> subreddit(s).
     </p>
     {cards_html}
@@ -726,7 +753,7 @@ def _html_escape(text: str) -> str:
     )
 
 
-def _send_digest(matches: list[dict], cfg: dict) -> None:
+def _send_digest(matches: list[dict], cfg: dict, total_found: int = 0) -> None:
     """Send the digest email via SendGrid."""
     api_key = os.environ.get("SENDGRID_API_KEY", "")
     from_email = os.environ.get("SENDGRID_FROM_EMAIL", "")
@@ -753,7 +780,7 @@ def _send_digest(matches: list[dict], cfg: dict) -> None:
     date_str = now.strftime("%b %d, %Y")
     subject = f"Pulse Monitor Digest \u2014 {date_str}"
 
-    html_body = _build_html(matches)
+    html_body = _build_html(matches, total_found=total_found)
 
     to_list = [To(addr) for addr in recipients]
 
