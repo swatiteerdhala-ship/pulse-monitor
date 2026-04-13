@@ -1,0 +1,40 @@
+{
+  "keywords": [
+    "feature flag",
+    "feature toggle",
+    "feature gate",
+    "A/B test",
+    "experiment",
+    "experimentation platform",
+    "LaunchDarkly",
+    "Statsig",
+    "Split.io",
+    "Optimizely",
+    "Flagsmith",
+    "Unleash",
+    "Amplitude",
+    "feature experiment",
+    "canary release",
+    "gradual rollout",
+    "progressive delivery"
+  ],
+  "subreddits": [
+    "devops",
+    "programming",
+    "softwareengineering",
+    "ExperiencedDevs",
+    "ProductManagement",
+    "datascience",
+    "startups",
+    "SaaS",
+    "analytics",
+    "webdev",
+    "reactjs",
+    "MachineLearning",
+    "ProductMarketing",
+    "growth"
+  ],
+  "recipients": [
+    "you@example.com"
+  ]
+}
