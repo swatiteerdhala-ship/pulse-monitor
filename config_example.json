@@ -1,26 +1,28 @@
 {
   "keywords": [
     "feature flag",
+    "feature flags",
+    "feature flagging",
     "feature toggle",
-    "feature gate",
-    "A/B test",
-    "experiment",
+    "feature experiment",
     "experimentation platform",
+    "feature management platform",
+    "A/B test",
+    "AI evals",
+    "Amplitude experiment",
+    "Amplitude feature",
+    "Datadog feature flag",
     "LaunchDarkly",
     "Statsig",
     "Split.io",
     "Optimizely",
     "Flagsmith",
-    "Unleash",
-    "Amplitude",
-    "feature experiment",
-    "canary release",
-    "gradual rollout",
-    "progressive delivery"
+    "Eppo",
+    "experimentation tool",
+    "Unleash feature",
+    "PostHog"
   ],
   "subreddits": [
-    "devops",
-    "programming",
     "softwareengineering",
     "ExperiencedDevs",
     "ProductManagement",
@@ -28,13 +30,9 @@
     "startups",
     "SaaS",
     "analytics",
-    "webdev",
-    "reactjs",
-    "MachineLearning",
-    "ProductMarketing",
-    "growth"
+    "devops",
+    "saasbuild",
+    "microsaas"
   ],
-  "recipients": [
-    "you@example.com"
-  ]
+  "recipients": []
 }
